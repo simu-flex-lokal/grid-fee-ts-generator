@@ -17,6 +17,9 @@ dependencies = [
 dev = [
     "pytest>=8.0",
 ]
+oeds = [
+    "psycopg2-binary>=2.9",
+]
 
 [tool.setuptools]
 package-dir = {"" = "src"}

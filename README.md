@@ -157,6 +157,26 @@ config = tomllib.load(open("config.toml", "rb"))
 priced = compose_end_price(result, **config["end_price"])
 ```
 
+## Open Energy Data Server (optional)
+
+`grid_fee.oeds.OEDSConnector` reads time series read-only from the OEDS (NOWUM / FH Aachen). It needs `psycopg2` (`pip install -e ".[oeds]"`); the rest of the package does not.
+
+```python
+from grid_fee.oeds import OEDSConnector
+
+oeds = OEDSConnector()                                   # dsn → $OEDS_DSN → public read-only default
+oeds.check_connection()                                  # True/False, never raises
+prices = oeds.day_ahead_prices("2025-01-01", "2026-01-01", country="DE_LU")
+result = generate_grid_fee_timeseries(prices, signal_column="day_ahead_price", method=method)
+```
+
+- `day_ahead_prices`: ENTSO-E day-ahead prices in €/MWh as `timestamp` (UTC) + `day_ahead_price`. DE_LU is hourly until 30.09.2025, 15 min afterwards.
+- `time_series(table, start, end, filters={...})`: any table with a time and a value column.
+- `list_tables(schema)`, `query(sql, params)`: exploration.
+- Naive `start`/`end` are local time (`tz="Europe/Berlin"`), aware timestamps are converted. Sessions are read-only.
+
+Live tests: `OEDS_LIVE=1 pytest tests/test_oeds.py`.
+
 ## SLP neutrality check (Modul 3 § 14a EnWg)
 
 By default, each `generate_grid_fee_timeseries` call checks that the **BDEW household profile** (sheet `H25` in `profile_bdew.xlsx`) does not yield a **lower** average fee than the pauschal reference (`base_fee` or `p_min`). Weights use the entdynamisierte Hilfsmatrix multiplied by the BDEW **Dynamisierungsfaktor** F_t (H25/P25/S25; not G25/L25). The `Dynamisierung` sheet in the workbook defines which profiles are dynamized when populated. On violation you get a `UserWarning`.
