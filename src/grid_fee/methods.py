@@ -535,6 +535,40 @@ class LoadLinearDailyMethod:
 
 
 @dataclass(frozen=True)
+class StaticFlatMethod:
+    """
+    Static (flat) grid fee: the same ``base_fee`` at every timestep.
+
+    Reference case for comparing time-variable and dynamic tariffs. Like
+    ``SubscriptionCapacityMethod`` it does not read the signal
+    (``uses_input_signal = False``), so
+    ``generate_grid_fee_timeseries(..., signal_column=None)`` works with a
+    timestamp-only frame.
+    """
+
+    base_fee: float
+    name: str = "static_flat"
+    uses_input_signal: ClassVar[bool] = False
+
+    def __post_init__(self) -> None:
+        if self.base_fee != self.base_fee or not abs(self.base_fee) < float("inf"):
+            raise ValueError("base_fee must be a finite float.")
+
+    def compute_details(self, signal: pd.Series, timestamps: pd.Series) -> pd.DataFrame:
+        index = signal.index
+        zeros = pd.Series(0, index=index, dtype=int)
+        return pd.DataFrame(
+            {
+                "grid_fee": pd.Series(float(self.base_fee), index=index, dtype=float).values,
+                "is_low_window": zeros.values,
+                "is_high_window": zeros.values,
+                "window_flag": zeros.values,
+            },
+            index=index,
+        )
+
+
+@dataclass(frozen=True)
 class SubscriptionCapacityMethod:
     """
     Subscription-tier base grid fee plus linear-penalty metadata (no signal use).
@@ -629,6 +663,7 @@ _METHOD_IDS: tuple[str, ...] = (
     "topn_peak_reference_day",
     "quantile_daily_budget",
     "load_linear_daily",
+    "static_flat",
     "subscription_capacity",
 )
 
@@ -640,10 +675,11 @@ def create_methods_from_config(
     TopNPeakReferenceDayMethod
     | QuantileDailyBudgetMethod
     | LoadLinearDailyMethod
+    | StaticFlatMethod
     | SubscriptionCapacityMethod,
 ]:
     """
-    Build all four built-in grid-fee methods from a nested parameter mapping.
+    Build all built-in grid-fee methods from a nested parameter mapping.
 
     ``config`` keys must be the method IDs (e.g. from
     :func:`grid_fee.method_config.load_methods_config_from_excel`).

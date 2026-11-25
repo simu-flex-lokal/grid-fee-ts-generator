@@ -4,6 +4,7 @@ from grid_fee.methods import (
     TopNPeakReferenceDayMethod,
     QuantileDailyBudgetMethod,
     LoadLinearDailyMethod,
+    StaticFlatMethod,
     SubscriptionCapacityMethod,
 )
 
@@ -117,6 +118,10 @@ def create_method(method_name: str, **params: object):
             p_min=float(params["p_min"]),
             p_max=float(params["p_max"]),
         )
+    if normalized == "static_flat":
+        if params.get("base_fee") is None:
+            raise ValueError("Parameter(s) required for static_flat are missing: base_fee.")
+        return StaticFlatMethod(base_fee=float(params["base_fee"]))
     if normalized == "subscription_capacity":
         required = [
             "tier_caps_kw",
@@ -140,5 +145,5 @@ def create_method(method_name: str, **params: object):
     raise ValueError(
         "Unknown method. Supported methods: "
         "'topn_peak_reference_day', 'quantile_daily_budget', 'load_linear_daily', "
-        "'subscription_capacity'."
+        "'static_flat', 'subscription_capacity'."
     )

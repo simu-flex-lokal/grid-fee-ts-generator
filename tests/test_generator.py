@@ -4,6 +4,7 @@ import pytest
 from grid_fee.generator import generate_grid_fee_timeseries
 from grid_fee.methods import (
     QuantileDailyBudgetMethod,
+    StaticFlatMethod,
     SubscriptionCapacityMethod,
 )
 
@@ -135,3 +136,24 @@ def test_generate_grid_fee_timeseries_is_extensible_with_custom_method():
     assert result["grid_fee"].tolist() == [7.0, 7.0, 7.0]
     assert result["method"].iat[0] == "constant_fee"
     assert set(result["window_flag"].unique()) == {0}
+
+
+def test_generate_grid_fee_timeseries_static_flat_without_signal_column():
+    frame = pd.DataFrame(
+        {"timestamp": pd.date_range("2026-01-01", periods=96, freq="15min", tz="UTC")}
+    )
+    result = generate_grid_fee_timeseries(
+        frame=frame,
+        signal_column=None,
+        method=StaticFlatMethod(base_fee=37.8),
+    )
+    assert list(result.columns) == [
+        "timestamp",
+        "grid_fee",
+        "is_low_window",
+        "is_high_window",
+        "window_flag",
+        "method",
+    ]
+    assert (result["grid_fee"] == 37.8).all()
+    assert result["method"].iat[0] == "static_flat"

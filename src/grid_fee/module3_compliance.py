@@ -41,7 +41,7 @@ def check_h0_slp_neutrality(
 
     On violation emits ``UserWarning`` and returns ``False``. Does not modify ``result``.
 
-    Pauschal reference: ``base_fee`` (TopN, Quantile, Subscription) or ``p_min`` (load-linear).
+    Pauschal reference: ``base_fee`` (TopN, Quantile, StaticFlat, Subscription) or ``p_min`` (load-linear).
     """
     if "grid_fee" not in result.columns:
         raise ValueError("result must include 'grid_fee'.")

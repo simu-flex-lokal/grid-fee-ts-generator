@@ -4,6 +4,7 @@ from grid_fee.methods import (
     TopNPeakReferenceDayMethod,
     QuantileDailyBudgetMethod,
     LoadLinearDailyMethod,
+    StaticFlatMethod,
     SubscriptionCapacityMethod,
     create_methods_from_config,
 )
@@ -15,6 +16,7 @@ __all__ = [
     "TopNPeakReferenceDayMethod",
     "QuantileDailyBudgetMethod",
     "LoadLinearDailyMethod",
+    "StaticFlatMethod",
     "SubscriptionCapacityMethod",
     "create_method",
     "create_methods_from_config",

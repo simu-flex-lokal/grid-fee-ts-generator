@@ -4,6 +4,7 @@ import pytest
 from grid_fee.methods import (
     LoadLinearDailyMethod,
     QuantileDailyBudgetMethod,
+    StaticFlatMethod,
     SubscriptionCapacityMethod,
     TopNPeakReferenceDayMethod,
 )
@@ -376,3 +377,20 @@ def test_subscription_capacity_rejects_mismatched_tier_lengths():
             subscribed_tier_index=1,
             penalty_add=0.0,
         )
+
+
+def test_static_flat_returns_constant_fee_and_no_windows():
+    timestamps = pd.Series(pd.date_range("2026-01-01", periods=96, freq="15min", tz="UTC"))
+    signal = pd.Series(range(96), dtype=float)
+    details = StaticFlatMethod(base_fee=37.8).compute_details(signal, timestamps)
+
+    assert (details["grid_fee"] == 37.8).all()
+    assert (details["window_flag"] == 0).all()
+    assert (details["is_low_window"] == 0).all()
+    assert (details["is_high_window"] == 0).all()
+    assert StaticFlatMethod.uses_input_signal is False
+
+
+def test_static_flat_rejects_non_finite_fee():
+    with pytest.raises(ValueError, match="finite"):
+        StaticFlatMethod(base_fee=float("nan"))

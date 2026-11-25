@@ -40,6 +40,9 @@ def _sample_config() -> dict[str, dict[str, object]]:
             "p_min": 10.0,
             "p_max": 30.0,
         },
+        "static_flat": {
+            "base_fee": 25.0,
+        },
         "subscription_capacity": {
             "tier_caps_kw": "3.6,7,11",
             "tier_fees": "10,20,30",
@@ -49,7 +52,7 @@ def _sample_config() -> dict[str, dict[str, object]]:
     }
 
 
-def test_create_methods_from_config_builds_all_four_methods():
+def test_create_methods_from_config_builds_all_methods():
     methods = create_methods_from_config(_sample_config())
 
     assert set(methods) == set(METHOD_SHEET_NAMES)
@@ -57,6 +60,7 @@ def test_create_methods_from_config_builds_all_four_methods():
     assert methods["topn_peak_reference_day"].window_size_hours_high == 6.0
     assert methods["quantile_daily_budget"].selection_mode == "contiguous"
     assert methods["load_linear_daily"].p_max == 30.0
+    assert methods["static_flat"].base_fee == 25.0
     assert methods["subscription_capacity"].subscribed_cap_kw == 7.0
 
 
@@ -127,6 +131,8 @@ def test_parse_params_sheet_skips_empty_values(tmp_path):
         elif sheet_name == "load_linear_daily":
             sheet.append(["p_min", 10.0, "min"])
             sheet.append(["p_max", 30.0, "max"])
+        elif sheet_name == "static_flat":
+            sheet.append(["base_fee", 12.0, "fee"])
         else:
             sheet.append(["tier_caps_kw", "3.6,7", "caps"])
             sheet.append(["tier_fees", "10,20", "fees"])

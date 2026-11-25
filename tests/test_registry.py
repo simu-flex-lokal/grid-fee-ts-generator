@@ -96,3 +96,14 @@ def test_create_method_rejects_removed_methods():
         create_method("quantile_dynamic", min_fee=5.0, max_fee=25.0)
     with pytest.raises(ValueError, match="Unknown method"):
         create_method("peak_reference_day", base_fee=10.0)
+
+
+def test_create_method_returns_static_flat():
+    method = create_method("static_flat", base_fee=37.8)
+    assert method.name == "static_flat"
+    assert method.base_fee == 37.8
+
+
+def test_create_method_static_flat_requires_base_fee():
+    with pytest.raises(ValueError, match="static_flat"):
+        create_method("static_flat")

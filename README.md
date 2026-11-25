@@ -47,7 +47,7 @@ Every run returns a DataFrame aligned with your input:
 | Column | Meaning |
 |--------|---------|
 | `timestamp` | From input (normalized to UTC) |
-| signal column | Your input series (omitted for subscription-only runs) |
+| signal column | Your input series (omitted for runs without a signal: `static_flat`, `subscription_capacity`) |
 | `grid_fee` | Grid fee at that timestep |
 | `is_low_window` / `is_high_window` | 0 or 1 |
 | `window_flag` | `0` normal, `1` low (NT), `2` high (HT) |
@@ -62,6 +62,7 @@ Some methods add extra columns (e.g. subscription penalty metadata). Timestamps 
 | **TopNPeakReferenceDayMethod** | Daily top-N low/high peaks; symmetric windows around each peak; optional “yesterday’s peaks apply today” | Price, utilization |
 | **QuantileDailyBudgetMethod** | Each day, a share `q_low` / `q_high` of timesteps become low/high windows (`distributed` or `contiguous` blocks) | Price, utilization |
 | **LoadLinearDailyMethod** | Per day, map signal linearly from daily min→max to fee band `p_min`→`p_max` (no NT/HT windows) | Load, utilization |
+| **StaticFlatMethod** | Constant `base_fee` at every timestep (static reference tariff; does not use the signal) | Timestamps only, or any column ignored |
 | **SubscriptionCapacityMethod** | Fixed base fee from a chosen contract tier; emits penalty threshold/rate for **external** linear overrun checks (does not use signal for fee) | Timestamps only, or any column ignored |
 
 Create instances in Python (as above) or by name:
@@ -80,7 +81,7 @@ method = create_method(
 )
 ```
 
-Supported names: `topn_peak_reference_day`, `quantile_daily_budget`, `load_linear_daily`, `subscription_capacity`.
+Supported names: `topn_peak_reference_day`, `quantile_daily_budget`, `load_linear_daily`, `static_flat`, `subscription_capacity`.
 
 ### Configure via Excel
 

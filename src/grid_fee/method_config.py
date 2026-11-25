@@ -9,6 +9,7 @@ METHOD_SHEET_NAMES: tuple[str, ...] = (
     "topn_peak_reference_day",
     "quantile_daily_budget",
     "load_linear_daily",
+    "static_flat",
     "subscription_capacity",
 )
 

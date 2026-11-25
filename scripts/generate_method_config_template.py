@@ -38,6 +38,9 @@ SHEET_ROWS: dict[str, list[tuple[str, object, str]]] = {
         ("p_min", 10.0, "Minimum daily grid fee"),
         ("p_max", 30.0, "Maximum daily grid fee"),
     ],
+    "static_flat": [
+        ("base_fee", 12.0, "Constant grid fee at every timestep (no signal used)"),
+    ],
     "subscription_capacity": [
         ("tier_caps_kw", "3.6,7,11", "Subscribed power caps per tier (kW), comma-separated"),
         ("tier_fees", "10,20,30", "Base fee per tier, comma-separated"),
