@@ -117,6 +117,46 @@ Shared rules:
 
 Fees: `grid_fee = base_fee` (normal), `base_fee × (1 − reduction)` (low), `base_fee × (1 + surcharge)` (high).
 
+## End-customer price (optional)
+
+`compose_end_price` adds energy price, levies and VAT to a grid-fee result. It is a separate step: the methods themselves only produce the grid fee.
+
+```
+net_price   = energy_price + grid_fee + Σ levies
+gross_price = net_price × (1 + vat_rate)
+```
+
+```python
+from grid_fee import StaticFlatMethod, compose_end_price, generate_grid_fee_timeseries
+
+result = generate_grid_fee_timeseries(frame, signal_column=None, method=StaticFlatMethod(base_fee=3.78))
+priced = compose_end_price(
+    result,
+    energy_price=20.0,                                   # scalar, or one value per row
+    levies={"electricity_tax": 2.05, "concession_fee": 1.32},
+    vat_rate=0.19,                                       # fraction, not percent
+)
+```
+
+Adds `energy_price`, `levy_<name>` (per levy; disable with `include_levy_columns=False`), `levies_total`, `net_price`, `vat`, `gross_price`. All components must use the unit of `grid_fee`. NaN/inf components raise `ValueError`, so `nan` placeholders in a config fail early. A Series must share the result's index; plain lists/arrays are matched by position.
+
+The keyword names double as config keys, e.g. a TOML table can be passed straight through:
+
+```toml
+[end_price]
+energy_price = 20.0
+vat_rate = 0.19
+[end_price.levies]
+electricity_tax = 2.05
+concession_fee = 1.32
+```
+
+```python
+import tomllib
+config = tomllib.load(open("config.toml", "rb"))
+priced = compose_end_price(result, **config["end_price"])
+```
+
 ## SLP neutrality check (Modul 3 § 14a EnWg)
 
 By default, each `generate_grid_fee_timeseries` call checks that the **BDEW household profile** (sheet `H25` in `profile_bdew.xlsx`) does not yield a **lower** average fee than the pauschal reference (`base_fee` or `p_min`). Weights use the entdynamisierte Hilfsmatrix multiplied by the BDEW **Dynamisierungsfaktor** F_t (H25/P25/S25; not G25/L25). The `Dynamisierung` sheet in the workbook defines which profiles are dynamized when populated. On violation you get a `UserWarning`.
