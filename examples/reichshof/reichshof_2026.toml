@@ -10,17 +10,18 @@ dso = "RheinNetz GmbH (bis 2024 Rheinische NETZGesellschaft)"
 price_year = 2026
 unit = "ct/kWh"
 
-# Zeitachse der Ausgabe in Ortszeit. Sie richtet sich nach dem Signaljahr
-# (grid_load.csv = 2025); die Preise sind Stand 2026.
+# Zeitachse der Ausgabe in Ortszeit. Sie richtet sich nach dem Signaljahr: 2025 ist das
+# letzte vollständige Jahr mit Day-Ahead-Preisen; die Preise sind Stand 2026.
 [timeline]
 start = "2025-01-01 00:00"
 end = "2026-01-01 00:00"       # exklusiv
 freq = "15min"
 tz = "Europe/Berlin"
 
-# Wird unverändert an grid_fee.compose_end_price übergeben.
+# Wird unverändert an grid_fee.compose_end_price übergeben. --energy-price überschreibt.
 [end_price]
-energy_price = nan             # TODO fester Energiepreis (Beschaffung + Vertrieb), ct/kWh netto
+energy_price = 9.32            # fester Energiepreis, ct/kWh netto. Platzhalter: H25-gewichtetes
+                               # Day-Ahead-Mittel DE_LU 2025 (OEDS), ohne Vertrieb/Marge
 vat_rate = 0.19
 
 [end_price.levies]
@@ -64,12 +65,11 @@ window_size_hours_high = 2.5   # so lang wie das Modul-3-HT
 use_reference_day = false
 calibration = "h0_neutral"     # "h0_neutral": ST so skalieren, dass der H25-gewichtete Mittelwert = levels.st; "none"
 
+# Fenstersignal: ENTSO-E Day-Ahead-Preise vom Open Energy Data Server (grid_fee.oeds).
+# Verbindung: optional dsn = "..." hier, sonst Umgebungsvariable OEDS_DSN, sonst der
+# öffentliche Read-only-Zugang. Alternativ type = "csv" mit path/column/timestamp_column.
 [grid_fee.dynamic.signal]
-path = "../../grid_load.csv"   # relativ zu dieser Datei; SMARD Netzlast 2025, Viertelstunden
-column = "Residuallast [MWh] Originalauflösungen"
-timestamp_column = "Datum von"
-timestamp_format = "%d.%m.%Y %H:%M"
-tz = "Europe/Berlin"           # Zeitstempel der Datei in Ortszeit
-sep = ";"
-decimal = ","
-thousands = "."
+type = "oeds_day_ahead"
+country = "DE_LU"
+table = "entsoe.query_day_ahead_prices"
+max_hold = "1h"                # Stundenpreise bis 30.09.2025 gelten für alle vier Viertelstunden

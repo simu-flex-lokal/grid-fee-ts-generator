@@ -1,4 +1,4 @@
-import copy
+import os
 
 import numpy as np
 import pandas as pd
@@ -7,10 +7,12 @@ import pytest
 from reichshof_tariffs import (
     DEFAULT_CONFIG,
     LocalTimeOfUseMethod,
+    align_to_timeline,
     build_tariff_set,
     build_timeline,
     h0_weighted_mean,
     load_config,
+    load_signal,
     parse_time_window,
     write_outputs,
 )
@@ -72,11 +74,25 @@ def test_time_of_use_rejects_overlapping_windows_and_months():
         LocalTimeOfUseMethod(nt=1, st=2, ht=3, periods=[{"months": [1]}, {"months": [1, 2]}])
 
 
+def _synthetic_day_ahead(timeline: pd.DataFrame) -> np.ndarray:
+    """Tagesprofil wie am Day-Ahead-Markt: PV-Tal mittags, Spitze am Abend (€/MWh)."""
+    local = timeline["timestamp"].dt.tz_convert("Europe/Berlin")
+    hour = (local.dt.hour + local.dt.minute / 60).to_numpy()
+    day = local.dt.dayofyear.to_numpy()
+    return (
+        100.0
+        - 60.0 * np.exp(-(((hour - 13.0) / 3.0) ** 2))
+        + 50.0 * np.exp(-(((hour - 19.5) / 1.5) ** 2))
+        + 5.0 * np.sin(day)
+    )
+
+
 @pytest.fixture(scope="module")
 def tariff_set():
     config = load_config(DEFAULT_CONFIG)
-    config["end_price"]["energy_price"] = 12.0
-    return build_tariff_set(config), config
+    tl = config["timeline"]
+    signal = _synthetic_day_ahead(build_timeline(tl["start"], tl["end"], tl["freq"], tl["tz"]))
+    return build_tariff_set(config, dynamic_signal=signal), config
 
 
 def test_tariff_set_shapes_and_gross_price(tariff_set):
@@ -85,7 +101,7 @@ def test_tariff_set_shapes_and_gross_price(tariff_set):
     for variant, frame in tariffs.frames.items():
         assert len(frame) == 35040, variant
         assert not frame["gross_price"].isna().any(), variant
-        expected = (12.0 + frame["grid_fee"] + levies) * 1.19
+        expected = (config["end_price"]["energy_price"] + frame["grid_fee"] + levies) * 1.19
         assert np.allclose(frame["gross_price"], expected), variant
 
 
@@ -105,19 +121,74 @@ def test_rheinnetz_modul3_is_h0_neutral(tariff_set):
     assert tariffs.metadata["variants"]["time_of_use"]["grid_fee_h0_weighted_mean"] >= 3.78
 
 
-def test_missing_energy_price_fails():
+def test_dynamic_windows_follow_the_signal(tariff_set):
+    tariffs, _ = tariff_set
+    dynamic = tariffs.frames["dynamic"]
+    local_hour = dynamic["timestamp"].dt.tz_convert("Europe/Berlin").dt.hour
+    assert local_hour[dynamic["window_flag"] == 1].between(10, 16).all()  # NT um das Mittagstal
+    assert local_hour[dynamic["window_flag"] == 2].between(18, 20).all()  # HT um die Abendspitze
+
+
+def test_energy_price_is_fixed_from_config(tariff_set):
+    tariffs, config = tariff_set
+    for frame in tariffs.frames.values():
+        assert (frame["energy_price"] == config["end_price"]["energy_price"]).all()
+
+
+def test_missing_energy_price_fails_before_grid_fee_run():
     config = load_config(DEFAULT_CONFIG)
-    assert np.isnan(config["end_price"]["energy_price"])
-    with pytest.raises(ValueError, match="energy_price"):
-        build_tariff_set(config)
+    config["end_price"]["energy_price"] = float("nan")
+    with pytest.raises(ValueError, match="energy_price must be set"):
+        build_tariff_set(config, dynamic_signal=[])
 
 
-def test_signal_must_cover_timeline():
-    config = copy.deepcopy(load_config(DEFAULT_CONFIG))
-    config["end_price"]["energy_price"] = 12.0
-    config["timeline"]["end"] = "2026-01-02 00:00"
+def test_dynamic_signal_must_match_timeline():
+    config = load_config(DEFAULT_CONFIG)
+    with pytest.raises(ValueError, match="one finite value per timeline step"):
+        build_tariff_set(config, dynamic_signal=[1.0, 2.0])
+
+
+def test_align_hourly_prices_to_quarter_hours():
+    timeline = build_timeline("2025-01-01 00:00", "2025-01-01 02:00")
+    prices = pd.Series(
+        [10.0, 20.0], index=pd.to_datetime(["2024-12-31 23:00", "2025-01-01 00:00"], utc=True)
+    )
+    assert list(align_to_timeline(prices, timeline, "1h")) == [10.0] * 4 + [20.0] * 4
+
+
+def test_align_rejects_gaps_and_inexact_timestamps():
+    timeline = build_timeline("2025-01-01 00:00", "2025-01-01 03:00")
+    hourly = pd.Series([10.0], index=pd.to_datetime(["2024-12-31 23:00"], utc=True))
     with pytest.raises(ValueError, match="does not cover"):
-        build_tariff_set(config)
+        align_to_timeline(hourly, timeline, "1h")
+    with pytest.raises(ValueError, match="does not cover"):
+        align_to_timeline(hourly, timeline)  # ohne max_hold nur exakte Zeitstempel
+
+
+def test_csv_signal(tmp_path):
+    timeline = build_timeline("2025-01-01 00:00", "2025-01-01 01:00")
+    path = tmp_path / "signal.csv"
+    path.write_text("zeit;wert\n01.01.2025 00:00;1,5\n01.01.2025 00:15;2\n"
+                    "01.01.2025 00:30;3\n01.01.2025 00:45;4\n")
+    config = {"type": "csv", "path": str(path), "timestamp_column": "zeit", "column": "wert",
+              "timestamp_format": "%d.%m.%Y %H:%M", "tz": "Europe/Berlin", "sep": ";",
+              "decimal": ","}
+    assert list(load_signal(config, timeline)) == [1.5, 2.0, 3.0, 4.0]
+
+
+def test_unknown_signal_type():
+    with pytest.raises(ValueError, match="unknown signal type"):
+        load_signal({"type": "smard"}, build_timeline("2025-01-01", "2025-01-02"))
+
+
+@pytest.mark.skipif(os.environ.get("OEDS_LIVE") != "1", reason="set OEDS_LIVE=1 for the database test")
+def test_live_day_ahead_signal_across_market_switch():
+    config = load_config(DEFAULT_CONFIG)
+    timeline = build_timeline("2025-09-30 00:00", "2025-10-02 00:00")
+    values = load_signal(config["grid_fee"]["dynamic"]["signal"], timeline)
+    assert len(values) == 192
+    assert np.isfinite(values).all()
+    assert (values[:96].reshape(-1, 4) == values[:96].reshape(-1, 4)[:, :1]).all()  # Stundenwerte
 
 
 def test_write_outputs(tariff_set, tmp_path):

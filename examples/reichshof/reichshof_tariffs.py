@@ -29,6 +29,7 @@ from grid_fee import (
     generate_grid_fee_timeseries,
 )
 from grid_fee.bdew_profiles import build_bdew_weights_for_timestamps, get_bdew_profile
+from grid_fee.oeds import OEDSConnector
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_CONFIG = HERE / "reichshof_2026.toml"
@@ -167,8 +168,53 @@ class LocalTimeOfUseMethod:
 # ---------------------------------------------------------------------- dynamisch
 
 
-def load_signal(signal_config: Mapping[str, Any], timeline: pd.DataFrame) -> np.ndarray:
-    """Read the signal CSV and align it exactly to the timeline (UTC)."""
+def align_to_timeline(
+    series: pd.Series, timeline: pd.DataFrame, max_hold: str | None = None
+) -> np.ndarray:
+    """
+    Map a UTC-indexed series onto the timeline.
+
+    ``max_hold=None``: timestamps must match exactly. Otherwise each value holds
+    until the next one, at most ``max_hold`` (e.g. hourly day-ahead prices before
+    the 15-min market on 01.10.2025 → four quarter hours).
+    """
+    if series.index.duplicated().any():
+        raise ValueError("signal has duplicate timestamps.")
+    target = pd.DatetimeIndex(timeline["timestamp"])
+    if max_hold is None:
+        values = series.reindex(target).to_numpy(dtype=float)
+    else:
+        position = series.index.searchsorted(target, side="right") - 1
+        valid = position >= 0
+        values = np.full(len(target), np.nan)
+        held = np.full(len(target), np.inf)
+        values[valid] = series.to_numpy(dtype=float)[position[valid]]
+        held[valid] = (target[valid] - series.index[position[valid]]).total_seconds()
+        values[held >= pd.Timedelta(max_hold).total_seconds()] = np.nan
+    missing = int(np.isnan(values).sum())
+    if missing:
+        first = target[np.isnan(values)][0]
+        raise ValueError(
+            f"signal does not cover the timeline: {missing} timestep(s) missing, first {first}."
+        )
+    return values
+
+
+def _load_oeds_day_ahead(signal_config: Mapping[str, Any], timeline: pd.DataFrame) -> np.ndarray:
+    max_hold = signal_config.get("max_hold", "1h")
+    start, end = timeline["timestamp"].iloc[0], timeline["timestamp"].iloc[-1]
+    frame = OEDSConnector(dsn=signal_config.get("dsn")).day_ahead_prices(
+        start - pd.Timedelta(max_hold),
+        end + pd.Timedelta("1s"),
+        country=signal_config.get("country", "DE_LU"),
+        table=signal_config.get("table", "entsoe.query_day_ahead_prices"),
+    )
+    return align_to_timeline(
+        frame.set_index("timestamp")["day_ahead_price"], timeline, max_hold
+    )
+
+
+def _load_csv(signal_config: Mapping[str, Any], timeline: pd.DataFrame) -> np.ndarray:
     ts_col = signal_config["timestamp_column"]
     value_col = signal_config["column"]
     frame = pd.read_csv(
@@ -188,16 +234,20 @@ def load_signal(signal_config: Mapping[str, Any], timeline: pd.DataFrame) -> np.
         frame[value_col].astype(float).to_numpy(),
         index=pd.DatetimeIndex(timestamps).tz_convert("UTC"),
     )
-    if series.index.duplicated().any():
-        raise ValueError("signal has duplicate timestamps.")
-    aligned = series.reindex(pd.DatetimeIndex(timeline["timestamp"]))
-    missing = int(aligned.isna().sum())
-    if missing:
-        first = aligned.index[aligned.isna()][0]
+    return align_to_timeline(series, timeline, signal_config.get("max_hold"))
+
+
+_SIGNAL_LOADERS = {"oeds_day_ahead": _load_oeds_day_ahead, "csv": _load_csv}
+
+
+def load_signal(signal_config: Mapping[str, Any], timeline: pd.DataFrame) -> np.ndarray:
+    """Window signal aligned to the timeline; ``type`` picks the source."""
+    signal_type = signal_config.get("type", "csv")
+    if signal_type not in _SIGNAL_LOADERS:
         raise ValueError(
-            f"signal does not cover the timeline: {missing} timestep(s) missing, first {first}."
+            f"unknown signal type {signal_type!r}; use one of {sorted(_SIGNAL_LOADERS)}."
         )
-    return aligned.to_numpy()
+    return _SIGNAL_LOADERS[signal_type](signal_config, timeline)
 
 
 def build_dynamic_method(
@@ -247,14 +297,26 @@ def _window_hours_per_day(result: pd.DataFrame, step_hours: float) -> dict[str, 
     }
 
 
-def build_tariff_set(config: Mapping[str, Any]) -> TariffSet:
-    """Build the three tariff variants incl. gross price from a config mapping."""
+def build_tariff_set(
+    config: Mapping[str, Any], *, dynamic_signal: Sequence[float] | np.ndarray | None = None
+) -> TariffSet:
+    """
+    Build the three tariff variants incl. gross price from a config mapping.
+
+    ``dynamic_signal`` (one value per timeline step) replaces the configured
+    signal source, e.g. for tests or a signal computed elsewhere.
+    """
     timeline_cfg = config["timeline"]
     tz = timeline_cfg.get("tz", "Europe/Berlin")
     timeline = build_timeline(
         timeline_cfg["start"], timeline_cfg["end"], timeline_cfg.get("freq", "15min"), tz
     )
     step_hours = pd.Timedelta(timeline_cfg.get("freq", "15min")).total_seconds() / 3600.0
+
+    end_price = dict(config["end_price"])
+    energy_price = end_price.get("energy_price")
+    if energy_price is None or not math.isfinite(float(energy_price)):
+        raise ValueError("end_price.energy_price must be set (fixed energy price, ct/kWh).")
 
     levels = config["grid_fee"]["levels"]
     st = float(levels["st"])
@@ -289,7 +351,18 @@ def build_tariff_set(config: Mapping[str, Any]) -> TariffSet:
 
     # dynamisch
     dyn_cfg = config["grid_fee"]["dynamic"]
-    signal_frame = timeline.assign(signal=load_signal(dyn_cfg["signal"], timeline))
+    if dynamic_signal is None:
+        signal_values = load_signal(dyn_cfg["signal"], timeline)
+        signal_meta = {
+            k: v for k, v in dyn_cfg["signal"].items()
+            if k in ("type", "country", "table", "path", "column")
+        }
+    else:
+        signal_values = np.asarray(dynamic_signal, dtype=float)
+        if signal_values.shape != (len(timeline),) or not np.isfinite(signal_values).all():
+            raise ValueError("dynamic_signal needs one finite value per timeline step.")
+        signal_meta = {"type": "given"}
+    signal_frame = timeline.assign(signal=signal_values)
     calibration = dyn_cfg.get("calibration", "none")
     base_fee = st
     if calibration == "h0_neutral":
@@ -308,12 +381,12 @@ def build_tariff_set(config: Mapping[str, Any]) -> TariffSet:
         "base_fee": base_fee,
         "fee_low": base_fee * (1 - dyn_method.relative_fee_reduction),
         "fee_high": base_fee * (1 + dyn_method.relative_fee_surcharge),
-        "signal": {k: v for k, v in dyn_cfg["signal"].items() if k in ("path", "column")},
+        "signal": signal_meta,
     }
 
     frames: dict[str, pd.DataFrame] = {}
     for variant in VARIANTS:
-        priced = compose_end_price(results[variant], **config["end_price"])
+        priced = compose_end_price(results[variant], **end_price)
         frames[variant] = priced
         variant_meta[variant].update(
             {
@@ -329,7 +402,7 @@ def build_tariff_set(config: Mapping[str, Any]) -> TariffSet:
         "meta": dict(config.get("meta", {})),
         "timeline": dict(timeline_cfg),
         "grid_fee_levels": dict(levels),
-        "end_price": json.loads(json.dumps(config["end_price"])),
+        "end_price": json.loads(json.dumps(end_price)),
         "fixed_annual": dict(config.get("fixed_annual", {})),
         "variants": variant_meta,
     }
