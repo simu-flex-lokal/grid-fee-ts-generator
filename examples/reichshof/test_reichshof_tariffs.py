@@ -200,3 +200,90 @@ def test_write_outputs(tariff_set, tmp_path):
     wide = pd.read_csv(tmp_path / "gross_prices.csv")
     assert list(wide.columns) == ["timestamp", "static", "time_of_use", "dynamic"]
     assert wide["timestamp"].iloc[0] == "2024-12-31T23:00:00Z"
+
+
+@pytest.fixture(scope="module")
+def spot_set():
+    config = load_config(DEFAULT_CONFIG)
+    config["dynamic_energy"] = {"mode": "spot", "markup": "h0_neutral"}
+    tl = config["timeline"]
+    prices = _synthetic_day_ahead(build_timeline(tl["start"], tl["end"], tl["freq"], tl["tz"]))
+    return build_tariff_set(config, dynamic_signal=prices, day_ahead_prices=prices), config, prices
+
+
+def test_spot_energy_follows_day_ahead_plus_h0_neutral_markup(spot_set):
+    tariffs, config, prices = spot_set
+    dynamic = tariffs.frames["dynamic"]
+    fixed = config["end_price"]["energy_price"]
+    markup = tariffs.metadata["variants"]["dynamic"]["energy"]["markup"]
+    assert np.allclose(dynamic["energy_price"], prices / 10 + markup)
+    assert h0_weighted_mean(dynamic, "energy_price") == pytest.approx(fixed, rel=1e-9)
+    levies = sum(config["end_price"]["levies"].values())
+    expected = (dynamic["energy_price"] + dynamic["grid_fee"] + levies) * 1.19
+    assert np.allclose(dynamic["gross_price"], expected)
+
+
+def test_spot_mode_leaves_grid_fee_and_other_variants_unchanged(spot_set, tariff_set):
+    spot, config, _ = spot_set
+    fixed, _ = tariff_set
+    for variant in ("static", "time_of_use", "dynamic"):
+        assert np.array_equal(spot.frames[variant]["grid_fee"], fixed.frames[variant]["grid_fee"])
+    for variant in ("static", "time_of_use"):
+        assert (spot.frames[variant]["energy_price"] == config["end_price"]["energy_price"]).all()
+
+
+@pytest.mark.filterwarnings("ignore:H0/SLP neutrality violated")  # Modul 3 ist nur übers Jahr neutral
+def test_spot_mode_with_numeric_markup():
+    config = load_config(DEFAULT_CONFIG)
+    config["timeline"].update(start="2025-07-01 00:00", end="2025-07-08 00:00")
+    config["dynamic_energy"] = {"mode": "spot", "markup": 2.5}
+    tl = config["timeline"]
+    prices = _synthetic_day_ahead(build_timeline(tl["start"], tl["end"], tl["freq"], tl["tz"]))
+    tariffs = build_tariff_set(config, dynamic_signal=prices, day_ahead_prices=prices)
+    assert np.allclose(tariffs.frames["dynamic"]["energy_price"], prices / 10 + 2.5)
+
+
+@pytest.mark.filterwarnings("ignore:H0/SLP neutrality violated")  # Modul 3 ist nur übers Jahr neutral
+def test_spot_mode_loads_csv_source_when_window_signal_is_given(tmp_path):
+    config = load_config(DEFAULT_CONFIG)
+    config["timeline"].update(start="2025-07-01 00:00", end="2025-07-02 00:00")
+    tl = config["timeline"]
+    timeline = build_timeline(tl["start"], tl["end"], tl["freq"], tl["tz"])
+    prices = _synthetic_day_ahead(timeline)
+    path = tmp_path / "da.csv"
+    pd.DataFrame({"ts": timeline["timestamp"], "price": prices}).to_csv(path, index=False)
+    config["dynamic_energy"] = {
+        "mode": "spot", "markup": 0.0,
+        "source": {"type": "csv", "path": str(path), "timestamp_column": "ts", "column": "price"},
+    }
+    tariffs = build_tariff_set(config, dynamic_signal=prices)
+    assert np.allclose(tariffs.frames["dynamic"]["energy_price"], prices / 10)
+
+
+@pytest.mark.filterwarnings("ignore:H0/SLP neutrality violated")  # Modul 3 ist nur übers Jahr neutral
+@pytest.mark.parametrize(
+    ("energy", "match"),
+    [
+        ({"mode": "market"}, "unknown dynamic_energy.mode"),
+        ({"mode": "spot", "markup": "high"}, "markup must be a number"),
+    ],
+)
+def test_dynamic_energy_rejects_invalid_config(energy, match):
+    config = load_config(DEFAULT_CONFIG)
+    config["timeline"].update(start="2025-07-01 00:00", end="2025-07-02 00:00")
+    config["dynamic_energy"] = energy
+    tl = config["timeline"]
+    prices = _synthetic_day_ahead(build_timeline(tl["start"], tl["end"], tl["freq"], tl["tz"]))
+    with pytest.raises(ValueError, match=match):
+        build_tariff_set(config, dynamic_signal=prices, day_ahead_prices=prices)
+
+
+@pytest.mark.filterwarnings("ignore:H0/SLP neutrality violated")  # Modul 3 ist nur übers Jahr neutral
+def test_day_ahead_prices_must_match_timeline():
+    config = load_config(DEFAULT_CONFIG)
+    config["timeline"].update(start="2025-07-01 00:00", end="2025-07-02 00:00")
+    config["dynamic_energy"] = {"mode": "spot"}
+    tl = config["timeline"]
+    prices = _synthetic_day_ahead(build_timeline(tl["start"], tl["end"], tl["freq"], tl["tz"]))
+    with pytest.raises(ValueError, match="day_ahead_prices needs one finite value"):
+        build_tariff_set(config, dynamic_signal=prices, day_ahead_prices=[1.0])

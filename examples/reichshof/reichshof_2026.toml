@@ -82,3 +82,14 @@ type = "oeds_day_ahead"
 country = "DE_LU"
 table = "entsoe.query_day_ahead_prices"
 max_hold = "1h"                # Stundenpreise bis 30.09.2025 gelten für alle vier Viertelstunden
+
+# Energiepreis der dynamischen Variante (statisch und zeitvariabel nutzen immer end_price.energy_price).
+#   mode = "fixed": end_price.energy_price
+#   mode = "spot":  Day-Ahead-Preis (€/MWh / 10 = ct/kWh) + markup für Beschaffungsnebenkosten,
+#                   Vertrieb und Marge. Quelle: das Fenstersignal, wenn es der OEDS-Day-Ahead-Preis
+#                   ist; sonst optional [dynamic_energy.source] wie [grid_fee.dynamic.signal].
+# --dynamic-energy fixed|spot überschreibt mode.
+[dynamic_energy]
+mode = "fixed"
+markup = "h0_neutral"          # ct/kWh netto, oder "h0_neutral": so gewählt, dass der H25-gewichtete
+                               # Mittelwert = end_price.energy_price (gleiche Jahreskosten für H0)

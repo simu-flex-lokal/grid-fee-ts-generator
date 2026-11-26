@@ -6,6 +6,7 @@ TOML nutzbar: ``build_tariff_set`` nimmt ein dict mit derselben Struktur wie
 ``reichshof_2026.toml``.
 
     python examples/reichshof/reichshof_tariffs.py --energy-price 12.0
+    python examples/reichshof/reichshof_tariffs.py --dynamic-energy spot
 """
 
 from __future__ import annotations
@@ -38,6 +39,8 @@ DEFAULT_OUTPUT = HERE / "output"
 VARIANTS = ("static", "time_of_use", "dynamic")
 _LEVEL_METHODS = ("topn_peak_reference_day", "quantile_daily_budget")
 _DYNAMIC_META_KEYS = ("method", "signal", "calibration")
+ENERGY_MODES = ("fixed", "spot")
+EUR_PER_MWH_TO_CT_PER_KWH = 0.1
 _CSV_FORMAT = {"date_format": "%Y-%m-%dT%H:%M:%SZ", "float_format": "%.6f"}
 
 
@@ -45,13 +48,17 @@ _CSV_FORMAT = {"date_format": "%Y-%m-%dT%H:%M:%SZ", "float_format": "%.6f"}
 
 
 def load_config(path: str | Path = DEFAULT_CONFIG) -> dict[str, Any]:
-    """Read the TOML config; the signal path is resolved relative to the file."""
+    """Read the TOML config; CSV source paths are resolved relative to the file."""
     path = Path(path)
     with path.open("rb") as handle:
         config = tomllib.load(handle)
-    signal = config.get("grid_fee", {}).get("dynamic", {}).get("signal")
-    if signal and "path" in signal:
-        signal["path"] = str((path.parent / signal["path"]).resolve())
+    sources = (
+        config.get("grid_fee", {}).get("dynamic", {}).get("signal"),
+        config.get("dynamic_energy", {}).get("source"),
+    )
+    for source in sources:
+        if source and "path" in source:
+            source["path"] = str((path.parent / source["path"]).resolve())
     return config
 
 
@@ -271,6 +278,48 @@ def build_dynamic_method(
     )
 
 
+def _given_series(values, timeline: pd.DataFrame, name: str) -> np.ndarray:
+    array = np.asarray(values, dtype=float)
+    if array.shape != (len(timeline),) or not np.isfinite(array).all():
+        raise ValueError(f"{name} needs one finite value per timeline step.")
+    return array
+
+
+def dynamic_energy_price(
+    energy_config: Mapping[str, Any],
+    fixed_price: float,
+    timeline: pd.DataFrame,
+    day_ahead: np.ndarray | None,
+) -> tuple[float | np.ndarray, dict[str, Any]]:
+    """
+    Energy price of the dynamic variant (ct/kWh net) and its metadata.
+
+    ``mode = "fixed"``: ``fixed_price``. ``mode = "spot"``: day-ahead price
+    (€/MWh → ct/kWh) plus ``markup`` for procurement costs, sales and margin.
+    ``markup = "h0_neutral"`` sets it so that the H25-weighted mean equals
+    ``fixed_price``; a number is used as is.
+    """
+    mode = energy_config.get("mode", "fixed")
+    if mode not in ENERGY_MODES:
+        raise ValueError(f"unknown dynamic_energy.mode {mode!r}; use one of {ENERGY_MODES}.")
+    if mode == "fixed":
+        return fixed_price, {"mode": mode}
+    if day_ahead is None:
+        raise ValueError("dynamic_energy.mode = 'spot' needs day-ahead prices.")
+    spot = day_ahead * EUR_PER_MWH_TO_CT_PER_KWH
+    markup = energy_config.get("markup", "h0_neutral")
+    if markup == "h0_neutral":
+        markup = fixed_price - h0_weighted_mean(timeline.assign(spot=spot), "spot")
+    elif isinstance(markup, str) or not math.isfinite(float(markup)):
+        raise ValueError(f"dynamic_energy.markup must be a number or 'h0_neutral', got {markup!r}.")
+    meta = {
+        "mode": mode,
+        "markup_setting": energy_config.get("markup", "h0_neutral"),
+        "markup": float(markup),
+    }
+    return spot + float(markup), meta
+
+
 def h0_weighted_mean(result: pd.DataFrame, column: str = "grid_fee") -> float:
     """Mean of ``column`` weighted with the BDEW H25 profile (dynamised)."""
     weights = build_bdew_weights_for_timestamps(
@@ -298,13 +347,19 @@ def _window_hours_per_day(result: pd.DataFrame, step_hours: float) -> dict[str, 
 
 
 def build_tariff_set(
-    config: Mapping[str, Any], *, dynamic_signal: Sequence[float] | np.ndarray | None = None
+    config: Mapping[str, Any],
+    *,
+    dynamic_signal: Sequence[float] | np.ndarray | None = None,
+    day_ahead_prices: Sequence[float] | np.ndarray | None = None,
 ) -> TariffSet:
     """
     Build the three tariff variants incl. gross price from a config mapping.
 
     ``dynamic_signal`` (one value per timeline step) replaces the configured
     signal source, e.g. for tests or a signal computed elsewhere.
+    ``day_ahead_prices`` (€/MWh, one value per step) replace the price source for
+    ``dynamic_energy.mode = "spot"``; without them the window signal is reused
+    if it is the OEDS day-ahead price, else ``dynamic_energy.source`` is loaded.
     """
     timeline_cfg = config["timeline"]
     tz = timeline_cfg.get("tz", "Europe/Berlin")
@@ -358,9 +413,7 @@ def build_tariff_set(
             if k in ("type", "country", "table", "path", "column")
         }
     else:
-        signal_values = np.asarray(dynamic_signal, dtype=float)
-        if signal_values.shape != (len(timeline),) or not np.isfinite(signal_values).all():
-            raise ValueError("dynamic_signal needs one finite value per timeline step.")
+        signal_values = _given_series(dynamic_signal, timeline, "dynamic_signal")
         signal_meta = {"type": "given"}
     signal_frame = timeline.assign(signal=signal_values)
     calibration = dyn_cfg.get("calibration", "none")
@@ -384,14 +437,37 @@ def build_tariff_set(
         "signal": signal_meta,
     }
 
+    energy_cfg = config.get("dynamic_energy", {})
+    day_ahead = None
+    if energy_cfg.get("mode", "fixed") == "spot":
+        if day_ahead_prices is not None:
+            day_ahead = _given_series(day_ahead_prices, timeline, "day_ahead_prices")
+        elif (
+            "source" not in energy_cfg
+            and dynamic_signal is None
+            and dyn_cfg["signal"].get("type") == "oeds_day_ahead"
+        ):
+            day_ahead = signal_values  # Fenstersignal ist schon der Day-Ahead-Preis
+        else:
+            day_ahead = load_signal(energy_cfg.get("source", {"type": "oeds_day_ahead"}), timeline)
+    dynamic_energy, energy_meta = dynamic_energy_price(
+        energy_cfg, float(energy_price), timeline, day_ahead
+    )
+    variant_meta["dynamic"]["energy"] = energy_meta
+
     frames: dict[str, pd.DataFrame] = {}
     for variant in VARIANTS:
-        priced = compose_end_price(results[variant], **end_price)
+        variant_price = dict(end_price)
+        if variant == "dynamic":
+            variant_price["energy_price"] = dynamic_energy
+        priced = compose_end_price(results[variant], **variant_price)
         frames[variant] = priced
         variant_meta[variant].update(
             {
                 "grid_fee_mean": float(priced["grid_fee"].mean()),
                 "grid_fee_h0_weighted_mean": h0_weighted_mean(priced),
+                "energy_price_mean": float(priced["energy_price"].mean()),
+                "energy_price_h0_weighted_mean": h0_weighted_mean(priced, "energy_price"),
                 "gross_price_mean": float(priced["gross_price"].mean()),
                 "gross_price_h0_weighted_mean": h0_weighted_mean(priced, "gross_price"),
                 **_window_hours_per_day(priced, step_hours),
@@ -435,11 +511,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--energy-price", type=float, default=None,
         help="überschreibt end_price.energy_price aus der Config (ct/kWh netto)",
     )
+    parser.add_argument(
+        "--dynamic-energy", choices=ENERGY_MODES, default=None,
+        help="überschreibt dynamic_energy.mode: fester Energiepreis oder Börse + Aufschlag",
+    )
     args = parser.parse_args(argv)
 
     config = load_config(args.config)
     if args.energy_price is not None:
         config["end_price"]["energy_price"] = args.energy_price
+    if args.dynamic_energy is not None:
+        config.setdefault("dynamic_energy", {})["mode"] = args.dynamic_energy
     tariffs = build_tariff_set(config)
     out_dir = write_outputs(tariffs, args.out)
 
@@ -448,6 +530,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         print(
             f"  {variant:12s} Netzentgelt Ø {meta['grid_fee_mean']:.3f} | "
             f"H0-gewichtet {meta['grid_fee_h0_weighted_mean']:.3f} | "
+            f"Energie Ø {meta['energy_price_mean']:.2f} | "
             f"Brutto Ø {meta['gross_price_mean']:.2f} ct/kWh | "
             f"NT {meta['low_hours_per_day_median']:.2f} h/Tag, "
             f"HT {meta['high_hours_per_day_median']:.2f} h/Tag"
