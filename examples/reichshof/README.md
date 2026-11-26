@@ -39,7 +39,7 @@ write_outputs(tariffs, "output")
 
 ## Annahmen
 
-- **Energiepreis:** fest 9,32 ct/kWh netto, als Platzhalter das H25-gewichtete Day-Ahead-Mittel DE_LU 2025. Vertrieb und Marge sind nicht enthalten, der Bruttopreis liegt deshalb unter heutigen Haushaltspreisen.
+- **Energiepreis:** fest 18,80 ct/kWh netto (Beschaffung, Vertrieb, Marge). Zurückgerechnet aus dem Arbeitspreis der Grundversorgung der AggerEnergie (28,90 ct/kWh netto, Preisstand 01.01.2026) abzüglich Netzentgelt ST und Abgaben; die Rechnung steht in der TOML. Statischer Tarif brutto damit 34,39 ct/kWh wie im Preisblatt. Ein Wechseltarif läge niedriger (BDEW 2026: rund 15,4 ct/kWh für Beschaffung und Vertrieb).
 - **Zeitachse:** 2025, das letzte vollständige Jahr mit Day-Ahead-Preisen. Die Preise sind Stand 2026.
 - **Signal:** ENTSO-E Day-Ahead-Preise DE_LU über `grid_fee.oeds.OEDSConnector`. Bis 30.09.2025 Stundenwerte, die für alle vier Viertelstunden gelten, danach Viertelstundenwerte. Ein anderes Signal (z. B. eine Residuallast) geht per `type = "csv"` oder `dynamic_signal=...`.
 - **Kalibrierung `h0_neutral`:** Alle drei Stufen des dynamischen Tarifs werden mit demselben Faktor skaliert, bis der H25-gewichtete Mittelwert dem ST entspricht. Das Verhältnis NT/ST/HT bleibt wie in Modul 3.

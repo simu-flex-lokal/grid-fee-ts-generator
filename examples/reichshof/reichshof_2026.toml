@@ -20,8 +20,17 @@ tz = "Europe/Berlin"
 
 # Wird unverändert an grid_fee.compose_end_price übergeben. --energy-price überschreibt.
 [end_price]
-energy_price = 9.32            # fester Energiepreis, ct/kWh netto. Platzhalter: H25-gewichtetes
-                               # Day-Ahead-Mittel DE_LU 2025 (OEDS), ohne Vertrieb/Marge
+# Fester Energiepreis (Beschaffung + Vertrieb + Marge), ct/kWh netto. Zurückgerechnet aus der
+# Grundversorgung Strom der AggerEnergie GmbH (Konzession Reichshof, RNG-Gebiet), Preisstand
+# 01.01.2026. Quelle ist ein PDF, keine Excel: "Preisinformation Strom Privatkunden, Grundversorgung
+# Strom", https://www.aggerenergie.de/fileadmin/1aggerenergie/_downloads/strom-privatkunden/
+# grundversorgung/20260811_Preisinfo_Grundversorgung_Strom_Privat.pdf
+#     28,90   Arbeitspreis netto (inkl. Netzentgelt, Umlagen, Stromsteuer, Konzessionsabgabe)
+#   −  3,78   Netzentgelt grid_fee.levels.st
+#   −  6,316  Summe end_price.levies (2,05 + 1,32 + 0,941 + 0,446 + 1,559)
+#   = 18,804  → 18,80
+# Probe: (18,80 + 3,78 + 6,316) × 1,19 = 34,39 ct/kWh = Bruttoarbeitspreis laut Preisblatt.
+energy_price = 18.80
 vat_rate = 0.19
 
 [end_price.levies]
